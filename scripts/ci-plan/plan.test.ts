@@ -99,8 +99,9 @@ test('runs the ACP package, whose CLI tests run the web engine, for the web engi
   }
 });
 
-test("runs e2e's unit tests for limrun, whose source e2e's package-imports test reads", () => {
+test("runs e2e's unit tests for limrun and argent, whose sources e2e's package-imports test reads", () => {
   assert.deepEqual(jobs(plan('packages/limrun/src/index.ts')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/limrun'], ...NOTHING });
+  assert.deepEqual(jobs(plan('packages/argent-cloud/src/index.ts')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/argent-cloud'], ...NOTHING });
 });
 
 test('installs a browser for the packages leg only when it tests a package that launches one', () => {
@@ -125,13 +126,13 @@ test("runs the web engine's legs, the testbed, and the packages built on it for 
   });
 });
 
-test('runs every engine on the DOM package for the DOM package', () => {
-  const planned = plan('packages/dom/src/aria.ts');
-  assert.deepEqual(planned.suites, [...RUNNER, 'web', 'packages']);
-  assert.ok(planned.packages !== 'all');
-  for (const name of ['@e2e-dev/dom', '@e2e-dev/bidi', '@e2e-dev/electron', '@e2e-dev/kernel']) assert.ok(planned.packages.includes(name), name);
-  assert.ok(!planned.packages.includes('@e2e-dev/eas'));
-  assert.deepEqual({ ...jobs(planned), suites: [], packages: [] }, { suites: [], packages: [], ...NOTHING, testbed: true, bidiTestbed: true, install: true, electron: true });
+test('runs the DOM package and every runner job when the DOM matchers change', () => {
+  const runner = jobs(plan('packages/e2e/src/run/runner.ts'));
+  assert.ok(runner.packages !== 'all');
+  assert.deepEqual(jobs(plan('packages/dom/src/testing.ts')), {
+    ...runner,
+    packages: [...runner.packages, '@e2e-dev/dom'].toSorted(),
+  });
 });
 
 test('runs the desktop legs and the native jobs for the desktop engine, and no Rust-only job', () => {
@@ -155,7 +156,7 @@ test("runs the desktop engine and Electron for a platform package of the desktop
 test('runs the mobile leg, its providers, and the runner tests that read its source for the mobile engine', () => {
   assert.deepEqual(jobs(plan('packages/mobile/src/engine.ts')), {
     suites: [...RUNNER, 'desktop and mobile', 'packages'],
-    packages: ['@e2e-dev/browserstack', '@e2e-dev/e2b', '@e2e-dev/eas', '@e2e-dev/limrun', '@e2e-dev/revyl', '@e2e-dev/testmu'],
+    packages: ['@e2e-dev/argent-cloud', '@e2e-dev/browserstack', '@e2e-dev/e2b', '@e2e-dev/eas', '@e2e-dev/limrun', '@e2e-dev/revyl', '@e2e-dev/testmu'],
     ...NOTHING,
     install: true,
   });

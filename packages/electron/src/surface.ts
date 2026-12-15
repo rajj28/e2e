@@ -3,7 +3,7 @@
  * an empty user-data directory of the handle's own, its windows read by the
  * in-page reader the web engines use, carried over the DevTools protocol, and
  * driven with trusted input events. Each handle owns its own app process and
- * user-data directory, so a second one (`context.create()`) shares nothing
+ * user-data directory, so a second context shares nothing
  * with the first. Everything here goes through the engine contract of
  * `@e2e-dev/core/engine` and the DevTools protocol itself: the engine starts
  * the binary and speaks the protocol with no library between.
@@ -23,7 +23,7 @@ import type {
   EngineDisposeOptions,
   EngineEvent,
   EngineObserveOptions,
-  EngineScreen,
+  EngineScreenList,
   EngineScreenshotOptions,
   EngineSnapshot,
   LocatorAction,
@@ -54,6 +54,9 @@ import { checkLaunchOptions, type ElectronAppDeclaration, type ResolvedElectronO
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
+/** Input that waits for a move or wheel event to reach the page on a frame. A click sends its press and release alongside the move. */
+const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 'dragTo', 'swipe', 'swipeTo']);
+
 /** How long a read waits for a crashed window to load again. */
 const CRASH_RELOAD_WAIT_MS = 2_000;
 
@@ -78,12 +81,12 @@ function crashed(): Error {
   return invalidState('the window\'s renderer crashed: reload it from the main process with app.evaluate, or restart the app');
 }
 
-/** What one handle is opened with: the worker's app and binary, and the handle's own ears. */
+/** What one handle is opened with: the app, binary and event listeners. */
 export interface SurfaceSetup {
   /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
   readonly app: ElectronAppDeclaration;
-  /** The Electron binary, or a packaged app's, the worker resolved. */
+  /** The Electron binary, or a packaged app's, the runtime resolved. */
   readonly executable: string;
   /** The run's environment, of which the app gets only a few variables. */
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -92,7 +95,7 @@ export interface SurfaceSetup {
   readonly onEvent?: (event: EngineEvent) => void;
   /** The installed Electron's version, for `info` before the app first launched. */
   readonly installed?: string;
-  /** Told once the handle is disposed, so the worker lets go of it. */
+  /** Told once the handle is disposed, so the runtime can release it. */
   readonly released?: () => void;
 }
 
@@ -401,7 +404,21 @@ export class ElectronSurface {
    * it left for the trace.
    */
   private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
-    await withBudget(operation, label, (budget) => window.page.exclusive(() => input(budget), budget.deadline));
+    const { page } = window;
+    let release: (() => void) | undefined;
+    try {
+      await withBudget(operation, label, (budget) => page.exclusive(async () => {
+        // Hidden X11 windows can go a second between frames. Wake only this window for the gesture.
+        if (process.platform === 'linux' && FRAME_INPUT.has(label) && !(await this.app.windowVisible(page))) {
+          budget.check();
+          release = page.keepDrawing();
+        }
+        await input(budget);
+      }, budget.deadline));
+    } finally {
+      // A renderer that never answers must not keep drawing after the call times out.
+      release?.();
+    }
     if (operation.origin === 'agent') await this.settle(operation);
     await this.traceScreen(operation.screenId);
   }
@@ -509,7 +526,7 @@ export class ElectronSurface {
   // --- windows as screens ---
 
   /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
-  async screens(operation: EngineCall): Promise<readonly EngineScreen[]> {
+  async screens(operation: EngineCall): Promise<EngineScreenList> {
     // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
     const screens = await this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
     if (operation.screenId !== undefined && !this.app.running) throw this.app.notRunning();
@@ -583,19 +600,21 @@ export class ElectronSurface {
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const startedMs = Date.now();
     const timeoutMs = Math.max(TITLE_FLOOR_MS, operation.timeoutMs);
-    const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
+    const document = this.windowList.isCrashed(window) ? undefined : await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
     if (document !== undefined && document !== '') return document;
     return (await answerWithin(this.app.windowTitle(window.page), timeoutMs - (Date.now() - startedMs))) ?? '';
   }
 
   /**
-   * The title `expect(screen).toHaveTitle` polls: the document's, read
+   * The selected window's document title, read
    * within the operation so a read the deadline cuts off is a timeout and
    * never another title, else the OS window's for a document with none. A
    * window whose renderer crashed is waited on as `readShown` waits on it:
    * briefly, for the app to load it again, and then said to have crashed.
    */
   async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
+    const left = this.leftApp(window);
+    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();

@@ -16,16 +16,16 @@ import {
   ConfigurationError,
   defineEngine,
   rejectUnknownKeys,
+  type Engine,
   type EngineAppDeclaration,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
-  type EngineHandle,
   type EngineValidateOptions,
 } from '@e2e-dev/core/engine';
 import type { BidiExtension } from './fixtures.ts';
 import { describeBrowser, ensureBrowser } from './install/index.ts';
 import { isExecutableFile } from './launch/executable.ts';
-import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
+import { DEFAULT_VIEWPORT, resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
 import { BidiWorker } from './worker.ts';
 
 /**
@@ -33,7 +33,7 @@ import { BidiWorker } from './worker.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface BidiEngine extends EngineHandle<undefined, 'web', BidiExtension> {}
+export interface BidiEngine extends Engine<undefined, 'web', BidiExtension> {}
 
 /** App fields that describe an installed native app, which a browser target cannot open. */
 const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments'] as const;
@@ -57,8 +57,13 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     version: ownVersion(),
     platform: 'web',
     validate: (app, validateOptions) => validate(app, validateOptions),
+    replayProfile() {
+      const { browser, viewport } = resolved;
+      if (browser === 'chromium' && viewport.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height) return undefined;
+      return { browser, viewport };
+    },
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
-    async prepare({ headed, signal, onEvent }) {
+    async provision({ headed, signal, onEvent }) {
       // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
       if (resolved.executablePath === undefined) await ensureBrowser(resolved.browser, headed, { env: process.env, log: (message) => onEvent({ type: 'notice', message }), signal });
       return {};

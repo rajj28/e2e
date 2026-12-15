@@ -9,6 +9,7 @@ Fix `app.open()` leaving the first tab open when it timed out before the call wa
 ```ts
 const budget = new CallBudget(call, 'open');
 budget.signal.addEventListener('abort', () => void dropTab(tab), { once: true });
+await budget.run(() => openTab(tab));
 ```
 
 See [`CallBudget`](https://e2e.com/docs/reference/engine#callbudget).
